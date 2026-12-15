@@ -177,7 +177,9 @@ class ZigguratApi:
         self, request: p.Request
     ) -> AsyncGenerator[p.Response, None]:
         """Yield each streamed `request.event` item until the terminal response."""
-        # An error response or disconnect is raised once the stream is exhausted.
+        # An error response or disconnect is raised once the stream is exhausted. An
+        # open stream (`request.open_stream`) has no terminal response: its items
+        # follow the OK reply until the caller stops iterating.
         assert request.event is not None
         request_id = self._next_id()
         pending = _Pending(request, streaming=True)
@@ -234,6 +236,11 @@ class ZigguratApi:
         elif status != p.Status.OK:
             _LOGGER.debug("Received error response (id=%d): %r", request_id, status)
             pending.response.set_exception(p.ProtocolError(status))
+        elif pending.request.open_stream:
+            # The OK reply starts the stream rather than ending it. The response stays
+            # pending, so a later disconnect still ends the stream with its error.
+            _LOGGER.debug("Stream started (id=%d)", request_id)
+            return
         else:
             response = (
                 pending.request.response.deserialize(body[1:])[0]

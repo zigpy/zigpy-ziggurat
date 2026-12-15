@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import aclosing
 from datetime import timedelta
 from typing import TypeVar, cast
 
@@ -422,6 +423,88 @@ async def test_request_stream(
     ):
         results.append(cast(p.EnergyResult, item))
     assert [(r.channel, r.rssi) for r in results] == [(15, -85), (20, -85)]
+
+
+async def test_packet_capture_streams_after_ok_reply(
+    api: RecordingApi, transport: SyntheticBinaryTransport
+) -> None:
+    packet = p.CapturedPacket(
+        channel=t.uint8_t(15),
+        rssi=t.int8s(-80),
+        lqi=t.uint8_t(200),
+        psdu=t.LongOctetString(b"\xaa\xbb"),
+    )
+
+    async def capture(request: p.Request, request_id: int) -> None:
+        # The firmware acknowledges the capture, then streams its packets
+        transport.ok(request.command, request_id)
+        transport.event(p.RequestCommand.PACKET_CAPTURE, request_id, packet)
+        transport.event(p.RequestCommand.PACKET_CAPTURE, request_id, packet)
+
+    transport.handlers[p.RequestCommand.PACKET_CAPTURE] = capture
+
+    packets: list[p.Response] = []
+    async with (
+        asyncio.timeout(1),
+        aclosing(api.request_stream(p.PacketCapture(channel=t.uint8_t(15)))) as stream,
+    ):
+        async for item in stream:
+            packets.append(item)
+            if len(packets) == 2:
+                break
+
+    assert packets == [packet, packet]
+
+
+async def test_packet_capture_error_reply(
+    api: RecordingApi, transport: SyntheticBinaryTransport
+) -> None:
+    async def refuse(request: p.Request, request_id: int) -> None:
+        transport.error(request.command, request_id, p.Status.ALREADY_STARTED)
+
+    transport.handlers[p.RequestCommand.PACKET_CAPTURE] = refuse
+
+    with pytest.raises(p.ProtocolError) as exc_info:
+        async with asyncio.timeout(1):
+            async for _ in api.request_stream(p.PacketCapture(channel=t.uint8_t(15))):
+                pass
+
+    assert exc_info.value.status == p.Status.ALREADY_STARTED
+
+
+async def test_connection_lost_fails_open_packet_capture(
+    api: RecordingApi, transport: SyntheticBinaryTransport
+) -> None:
+    packet = p.CapturedPacket(
+        channel=t.uint8_t(15),
+        rssi=t.int8s(-80),
+        lqi=t.uint8_t(200),
+        psdu=t.LongOctetString(b"\xaa"),
+    )
+
+    async def capture(request: p.Request, request_id: int) -> None:
+        transport.ok(request.command, request_id)
+        transport.event(p.RequestCommand.PACKET_CAPTURE, request_id, packet)
+
+    transport.handlers[p.RequestCommand.PACKET_CAPTURE] = capture
+
+    packets: list[p.Response] = []
+
+    async def consume() -> None:
+        async for item in api.request_stream(p.PacketCapture(channel=t.uint8_t(15))):
+            packets.append(item)
+
+    stream = asyncio.ensure_future(consume())
+    async with asyncio.timeout(1):
+        while not packets:
+            await asyncio.sleep(0)
+    transport.lose(None)
+
+    # A capture already running ends with the error, not a hang
+    with pytest.raises(ConnectionError):
+        await asyncio.wait_for(stream, 1)
+
+    assert packets == [packet]
 
 
 async def test_notifications(

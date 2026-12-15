@@ -48,6 +48,9 @@ class Request(t.Struct):
     response: ClassVar[type[Response] | None] = None
     # The streamed item type for a scan/stream request; None for plain request/response.
     event: ClassVar[type[Response] | None] = None
+    # True when the OK reply starts the stream instead of ending it: the events follow
+    # the reply and never end on their own (packet capture).
+    open_stream: ClassVar[bool] = False
 
 
 # -- table entries (streamed by scans, loaded by the load requests) --------------
@@ -367,6 +370,7 @@ class NetworkScan(Request, wire.ScanRequestPayload):
 class PacketCapture(Request, wire.ChannelPayload):
     command = RequestCommand.PACKET_CAPTURE
     event = CapturedPacket
+    open_stream = True
 
 
 class PacketCaptureChannel(Request, wire.ChannelPayload):
