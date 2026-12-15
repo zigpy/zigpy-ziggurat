@@ -100,11 +100,12 @@ class ZigguratApi:
     def _next_id(self) -> int:
         # Request ids are 14 bits on the wire; 0 is left to unsolicited notifications.
         # An id still in use is skipped: a packet capture keeps its id until it stops.
-        while True:
+        for _ in range(0x3FFF):
             request_id = self._request_id
             self._request_id = (self._request_id % 0x3FFF) + 1
             if request_id not in self._pending:
                 return request_id
+        raise RuntimeError("Every request id is in use")
 
     async def _cancel_send(self, request_id: int) -> None:
         """Best-effort cancel of an in-flight send by its id."""

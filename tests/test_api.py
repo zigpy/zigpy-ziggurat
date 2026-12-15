@@ -541,6 +541,16 @@ async def test_request_id_skips_open_packet_capture(
         assert await next_packet == packet
 
 
+async def test_request_ids_exhausted(api: RecordingApi) -> None:
+    pending = api_module._Pending(p.Shutdown(), streaming=False)
+    api._pending.update(dict.fromkeys(range(1, 0x4000), pending))
+
+    with pytest.raises(RuntimeError, match="Every request id is in use"):
+        api._next_id()
+
+    api._pending.clear()
+
+
 async def test_packet_capture_closed_after_disconnect(
     api: RecordingApi,
     transport: SyntheticBinaryTransport,
