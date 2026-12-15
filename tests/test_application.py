@@ -2,6 +2,7 @@
 against the synthetic binary websocket server."""
 
 import asyncio
+from contextlib import aclosing
 from datetime import timedelta
 import logging
 import os
@@ -1825,7 +1826,12 @@ async def test_packet_capture(
         )
     ]
 
-    packets = [packet async for packet in app.packet_capture(15)]
+    # The capture has no end: it runs until the consumer stops it
+    packets = []
+    async with asyncio.timeout(2), aclosing(app.packet_capture(15)) as capture:
+        async for packet in capture:
+            packets.append(packet)
+            break
 
     assert len(packets) == 1
     assert packets[0].channel == 15

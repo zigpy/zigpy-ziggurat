@@ -127,7 +127,7 @@ class SyntheticZiggurat:
             p.RequestCommand.SET_TUNABLE: self.on_empty_ok,
             p.RequestCommand.ENERGY_SCAN: self.on_energy_scan,
             p.RequestCommand.NETWORK_SCAN: self.on_network_scan,
-            p.RequestCommand.PACKET_CAPTURE: self.on_packet_capture,
+            p.RequestCommand.PACKET_CAPTURE: self.on_empty_ok,
             p.RequestCommand.PACKET_CAPTURE_CHANNEL: self.on_empty_ok,
         }
 
@@ -181,6 +181,11 @@ class SyntheticZiggurat:
                     bytes([p.Status.OK])
                     + (response.serialize() if response is not None else b""),
                 )
+
+                # Like the firmware, captured packets follow the capture's OK reply
+                if command == p.RequestCommand.PACKET_CAPTURE:
+                    for packet in self.captured_packets:
+                        await self.send_event(command, request_id, packet)
 
         return ws
 
@@ -341,13 +346,6 @@ class SyntheticZiggurat:
     async def on_network_scan(self, request: p.NetworkScan, request_id: int) -> None:
         for beacon in self.beacons:
             await self.send_event(p.RequestCommand.NETWORK_SCAN, request_id, beacon)
-        return None
-
-    async def on_packet_capture(
-        self, request: p.PacketCapture, request_id: int
-    ) -> None:
-        for packet in self.captured_packets:
-            await self.send_event(p.RequestCommand.PACKET_CAPTURE, request_id, packet)
         return None
 
 

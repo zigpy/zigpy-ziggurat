@@ -99,9 +99,13 @@ class ZigguratApi:
 
     def _next_id(self) -> int:
         # Request ids are 14 bits on the wire; 0 is left to unsolicited notifications.
-        request_id = self._request_id
-        self._request_id = (self._request_id % 0x3FFF) + 1
-        return request_id
+        # An id still in use is skipped: a packet capture keeps its id until it stops.
+        for _ in range(0x3FFF):
+            request_id = self._request_id
+            self._request_id = (self._request_id % 0x3FFF) + 1
+            if request_id not in self._pending:
+                return request_id
+        raise RuntimeError("Every request id is in use")
 
     async def _cancel_send(self, request_id: int) -> None:
         """Best-effort cancel of an in-flight send by its id."""
@@ -177,7 +181,9 @@ class ZigguratApi:
         self, request: p.Request
     ) -> AsyncGenerator[p.Response, None]:
         """Yield each streamed `request.event` item until the terminal response."""
-        # An error response or disconnect is raised once the stream is exhausted.
+        # An error response or disconnect is raised once the stream is exhausted. An
+        # open stream (`request.open_stream`) has no terminal response: its items
+        # follow the OK reply until the caller stops iterating.
         assert request.event is not None
         request_id = self._next_id()
         pending = _Pending(request, streaming=True)
@@ -194,6 +200,9 @@ class ZigguratApi:
             await pending.response  # surface an error
         finally:
             self._pending.pop(request_id, None)
+            # A consumer that stops after a disconnect never awaits the error
+            if pending.response.done() and not pending.response.cancelled():
+                pending.response.exception()
 
     # -- inbound frame handling ----------------------------------------------------
 
@@ -234,6 +243,11 @@ class ZigguratApi:
         elif status != p.Status.OK:
             _LOGGER.debug("Received error response (id=%d): %r", request_id, status)
             pending.response.set_exception(p.ProtocolError(status))
+        elif pending.request.open_stream and pending.events is not None:
+            # The OK reply starts the stream rather than ending it. The response stays
+            # pending, so a later disconnect still ends the stream with its error.
+            _LOGGER.debug("Stream started (id=%d)", request_id)
+            return
         else:
             response = (
                 pending.request.response.deserialize(body[1:])[0]
