@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from datetime import timedelta
+import gc
 from typing import TypeVar, cast
 
 import pytest
@@ -505,6 +506,82 @@ async def test_connection_lost_fails_open_packet_capture(
         await asyncio.wait_for(stream, 1)
 
     assert packets == [packet]
+
+
+async def test_request_id_skips_open_packet_capture(
+    api: RecordingApi, transport: SyntheticBinaryTransport
+) -> None:
+    packet = p.CapturedPacket(
+        channel=t.uint8_t(15),
+        rssi=t.int8s(-80),
+        lqi=t.uint8_t(200),
+        psdu=t.LongOctetString(b"\xaa"),
+    )
+
+    async def capture(request: p.Request, request_id: int) -> None:
+        transport.ok(request.command, request_id)
+
+    transport.handlers[p.RequestCommand.PACKET_CAPTURE] = capture
+
+    async with (
+        asyncio.timeout(1),
+        aclosing(api.request_stream(p.PacketCapture(channel=t.uint8_t(15)))) as stream,
+    ):
+        next_packet = asyncio.ensure_future(anext(stream))
+        while not transport.sent(p.PacketCapture):
+            await asyncio.sleep(0)
+        capture_id = transport.request_ids[-1]
+
+        # Wrap the counter around to the running capture's id
+        api._request_id = capture_id
+        await api.request(p.Shutdown())
+        assert transport.request_ids[-1] == capture_id + 1
+
+        transport.event(p.RequestCommand.PACKET_CAPTURE, capture_id, packet)
+        assert await next_packet == packet
+
+
+async def test_packet_capture_closed_after_disconnect(
+    api: RecordingApi,
+    transport: SyntheticBinaryTransport,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    packet = p.CapturedPacket(
+        channel=t.uint8_t(15),
+        rssi=t.int8s(-80),
+        lqi=t.uint8_t(200),
+        psdu=t.LongOctetString(b"\xaa"),
+    )
+
+    async def capture(request: p.Request, request_id: int) -> None:
+        transport.ok(request.command, request_id)
+        transport.event(p.RequestCommand.PACKET_CAPTURE, request_id, packet)
+
+    transport.handlers[p.RequestCommand.PACKET_CAPTURE] = capture
+
+    stream = api.request_stream(p.PacketCapture(channel=t.uint8_t(15)))
+    assert await anext(stream) == packet
+
+    # The connection drops while the consumer handles a packet, then it stops
+    transport.lose(None)
+    await stream.aclose()
+    del stream
+    gc.collect()
+    await asyncio.sleep(0)
+
+    assert "never retrieved" not in caplog.text
+
+
+async def test_packet_capture_plain_request(
+    api: RecordingApi, transport: SyntheticBinaryTransport
+) -> None:
+    async def capture(request: p.Request, request_id: int) -> None:
+        transport.ok(request.command, request_id)
+
+    transport.handlers[p.RequestCommand.PACKET_CAPTURE] = capture
+
+    async with asyncio.timeout(1):
+        assert await api.request(p.PacketCapture(channel=t.uint8_t(15))) is None
 
 
 async def test_notifications(

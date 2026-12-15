@@ -99,9 +99,12 @@ class ZigguratApi:
 
     def _next_id(self) -> int:
         # Request ids are 14 bits on the wire; 0 is left to unsolicited notifications.
-        request_id = self._request_id
-        self._request_id = (self._request_id % 0x3FFF) + 1
-        return request_id
+        # An id still in use is skipped: a packet capture keeps its id until it stops.
+        while True:
+            request_id = self._request_id
+            self._request_id = (self._request_id % 0x3FFF) + 1
+            if request_id not in self._pending:
+                return request_id
 
     async def _cancel_send(self, request_id: int) -> None:
         """Best-effort cancel of an in-flight send by its id."""
@@ -196,6 +199,9 @@ class ZigguratApi:
             await pending.response  # surface an error
         finally:
             self._pending.pop(request_id, None)
+            # A consumer that stops after a disconnect never awaits the error
+            if pending.response.done() and not pending.response.cancelled():
+                pending.response.exception()
 
     # -- inbound frame handling ----------------------------------------------------
 
@@ -236,7 +242,7 @@ class ZigguratApi:
         elif status != p.Status.OK:
             _LOGGER.debug("Received error response (id=%d): %r", request_id, status)
             pending.response.set_exception(p.ProtocolError(status))
-        elif pending.request.open_stream:
+        elif pending.request.open_stream and pending.events is not None:
             # The OK reply starts the stream rather than ending it. The response stays
             # pending, so a later disconnect still ends the stream with its error.
             _LOGGER.debug("Stream started (id=%d)", request_id)
