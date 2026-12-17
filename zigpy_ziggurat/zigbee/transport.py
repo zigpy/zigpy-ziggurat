@@ -25,6 +25,10 @@ OnLost = Callable[[BaseException | None], None]
 # The server must announce itself with a hello within this window.
 HANDSHAKE_TIMEOUT = 5
 
+# Opening the WebSocket (connecting, TLS, then the HTTP upgrade) must finish within
+# this window. It equals aiohttp's own 30 s bound on connecting and TLS.
+OPEN_TIMEOUT = 30
+
 
 class Transport(Protocol):
     """Moves binary protocol frames between the API and a device, once connected."""
@@ -167,7 +171,11 @@ async def _open_websocket(
 
 async def _probe_websocket(url: str, on_frame: OnFrame, on_lost: OnLost) -> Transport:
     """Open the WebSocket and check that the opening hello is a binary frame."""
-    session, websocket = await _open_websocket(url)
+    # A peer that accepts the connection but never answers the upgrade (a hung
+    # server, a wrong port) would otherwise hold the connect for aiohttp's default
+    # five-minute total timeout. `_open_websocket` closes its session when cancelled.
+    async with asyncio.timeout(OPEN_TIMEOUT):
+        session, websocket = await _open_websocket(url)
     try:
         async with asyncio.timeout(HANDSHAKE_TIMEOUT):
             hello = await websocket.receive()

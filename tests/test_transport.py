@@ -134,6 +134,47 @@ async def test_probe_handshake_timeout_closes_session(
         await silent_server.disconnected.wait()
 
 
+async def test_probe_upgrade_timeout_closes_session(
+    client_sessions: list[aiohttp.ClientSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(transport_module, "OPEN_TIMEOUT", 0.1)
+    disconnected = asyncio.Event()
+    writers: list[asyncio.StreamWriter] = []
+
+    async def never_upgrade(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        # Accept the TCP connection but never answer the HTTP upgrade request.
+        writers.append(writer)
+        await reader.read()
+        disconnected.set()
+        writer.close()
+
+    tcp_server = await asyncio.start_server(never_upgrade, "127.0.0.1", 0)
+    port = tcp_server.sockets[0].getsockname()[1]
+    try:
+        # Without its own bound, the upgrade waits for aiohttp's 5-minute default.
+        async with asyncio.timeout(2):
+            with pytest.raises(TimeoutError):
+                await connect_transport(
+                    f"ws://127.0.0.1:{port}/", lambda frame: None, lambda exc: None
+                )
+
+        assert len(client_sessions) == 1
+        assert client_sessions[0].closed
+
+        # The socket itself is gone too, not just the session object.
+        async with asyncio.timeout(1):
+            await disconnected.wait()
+    finally:
+        # Drop any connection still open, so a failing run can't hang in teardown.
+        for writer in writers:
+            writer.close()
+        tcp_server.close()
+        await tcp_server.wait_closed()
+
+
 async def test_probe_connect_refused_closes_session(
     client_sessions: list[aiohttp.ClientSession],
 ) -> None:
