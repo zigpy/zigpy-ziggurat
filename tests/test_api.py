@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
+import gc
 from typing import TypeVar, cast
 
 import pytest
@@ -614,6 +615,75 @@ async def test_connection_lost_fails_pending_confirm(
 
     with pytest.raises(ConnectionError):
         await request
+
+
+@pytest.fixture
+async def loop_errors() -> list[str]:
+    """The messages of the errors the event loop reports."""
+    errors: list[str] = []
+    asyncio.get_running_loop().set_exception_handler(
+        lambda loop, context: errors.append(context["message"])
+    )
+    return errors
+
+
+async def test_connection_lost_before_send_accepted(
+    api: RecordingApi, transport: SyntheticBinaryTransport, loop_errors: list[str]
+) -> None:
+    """A disconnect before the accept reply leaves no unretrieved confirm error."""
+
+    async def withhold(request: p.Request, request_id: int) -> None:
+        return None
+
+    transport.handlers[p.RequestCommand.SEND_UNICAST] = withhold
+
+    request = asyncio.ensure_future(api.request_confirmed(_send_aps(aps_ack=True)))
+    while not transport.sent(p.SendUnicast):
+        await asyncio.sleep(0)
+    transport.lose(None)
+
+    await asyncio.wait([request])
+    assert isinstance(request.exception(), ConnectionError)
+
+    # asyncio reports an unretrieved error once the future is collected
+    del request
+    gc.collect()
+
+    assert loop_errors == []
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_connection_lost_while_sending(
+    api: RecordingApi,
+    transport: SyntheticBinaryTransport,
+    loop_errors: list[str],
+    confirmed: bool,
+) -> None:
+    """A send that fails after the disconnect leaves no unretrieved error behind."""
+
+    async def lose_then_time_out(request: p.Request, request_id: int) -> None:
+        # A serial tunnel write waits for its ack until it times out
+        transport.lose(None)
+        raise TimeoutError
+
+    transport.handlers[p.RequestCommand.SHUTDOWN] = lose_then_time_out
+    transport.handlers[p.RequestCommand.SEND_UNICAST] = lose_then_time_out
+
+    send: Awaitable[object] = (
+        api.request_confirmed(_send_aps(aps_ack=False))
+        if confirmed
+        else api.request(p.Shutdown())
+    )
+    request = asyncio.ensure_future(send)
+
+    await asyncio.wait([request])
+    assert isinstance(request.exception(), TimeoutError)
+    assert api.disconnects == [None]
+
+    del request
+    gc.collect()
+
+    assert loop_errors == []
 
 
 async def test_connection_lost_fails_pending_stream(

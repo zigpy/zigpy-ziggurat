@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncGenerator, Callable
 from datetime import timedelta
 import logging
+from typing import Any
 
 from zigpy.exceptions import DeliveryError
 import zigpy.types as t
@@ -17,6 +18,17 @@ _LOGGER = logging.getLogger(__name__)
 
 # The end-to-end APS ack (or local handoff) must arrive within this window.
 CONFIRM_TIMEOUT = 30
+
+
+def _mark_retrieved(*futures: asyncio.Future[Any]) -> None:
+    """Mark the error of each failed future as retrieved."""
+    # `_connection_lost` fails every pending future, also those its request no longer
+    # awaits: the response while the frame is still being sent, the confirm of a send
+    # whose accept reply failed. Unretrieved, asyncio logs each as "Future exception
+    # was never retrieved".
+    for future in futures:
+        if future.done() and not future.cancelled():
+            future.exception()
 
 
 class _Pending:
@@ -129,6 +141,7 @@ class ZigguratApi:
             return await pending.response
         finally:
             self._pending.pop(request_id, None)
+            _mark_retrieved(pending.response)
 
     async def request_confirmed(
         self, send: p.SendUnicast | p.SendBroadcast | p.SendGroupcast | p.SendGpdf
@@ -166,6 +179,7 @@ class ZigguratApi:
             self._pending.pop(request_id, None)
             self._pending_confirms.pop(request_id, None)
             self._awaiting_aps_ack.discard(request_id)
+            _mark_retrieved(pending.response, confirm)
 
             if not confirm.done() or confirm.cancelled():
                 await self._cancel_send(request_id)
