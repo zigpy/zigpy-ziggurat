@@ -723,6 +723,62 @@ async def test_connection_lost_fails_pending_stream(
     assert len(results) == 1
 
 
+async def test_connection_lost_while_sending_stream(
+    api: RecordingApi, transport: SyntheticBinaryTransport, loop_errors: list[str]
+) -> None:
+    """A stream whose send fails after the disconnect leaves no unretrieved error."""
+
+    async def lose_then_time_out(request: p.Request, request_id: int) -> None:
+        transport.lose(None)
+        raise TimeoutError
+
+    transport.handlers[p.RequestCommand.ENERGY_SCAN] = lose_then_time_out
+
+    async def consume() -> list[p.Response]:
+        scan = p.EnergyScan(
+            channels=_Bytes([15]), duration_per_channel_ms=t.uint16_t(100)
+        )
+        return [item async for item in api.request_stream(scan)]
+
+    stream = asyncio.ensure_future(consume())
+
+    await asyncio.wait([stream])
+    assert isinstance(stream.exception(), TimeoutError)
+    assert api.disconnects == [None]
+
+    del stream
+    gc.collect()
+
+    assert loop_errors == []
+
+
+async def test_stream_stopped_after_connection_lost(
+    api: RecordingApi, transport: SyntheticBinaryTransport, loop_errors: list[str]
+) -> None:
+    """A consumer that stops after the disconnect leaves no unretrieved error."""
+
+    async def one_result(request: p.Request, request_id: int) -> None:
+        transport.event(
+            p.RequestCommand.ENERGY_SCAN,
+            request_id,
+            p.EnergyResult(channel=t.uint8_t(15), rssi=t.int8s(-85)),
+        )
+
+    transport.handlers[p.RequestCommand.ENERGY_SCAN] = one_result
+
+    scan = p.EnergyScan(channels=_Bytes([15]), duration_per_channel_ms=t.uint16_t(100))
+    stream = api.request_stream(scan)
+    await anext(stream)
+    transport.lose(None)
+    await stream.aclose()
+    assert api.disconnects == [None]
+
+    del stream
+    gc.collect()
+
+    assert loop_errors == []
+
+
 async def test_unknown_notification_command_ignored(
     api: RecordingApi, transport: SyntheticBinaryTransport
 ) -> None:

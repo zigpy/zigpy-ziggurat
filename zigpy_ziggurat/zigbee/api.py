@@ -24,8 +24,8 @@ def _mark_retrieved(*futures: asyncio.Future[Any]) -> None:
     """Mark the error of each failed future as retrieved."""
     # `_connection_lost` fails every pending future, also those its request no longer
     # awaits: the response while the frame is still being sent, the confirm of a send
-    # whose accept reply failed. Unretrieved, asyncio logs each as "Future exception
-    # was never retrieved".
+    # whose accept reply failed, the response of a stream its consumer stopped reading.
+    # Unretrieved, asyncio logs each as "Future exception was never retrieved".
     for future in futures:
         if future.done() and not future.cancelled():
             future.exception()
@@ -201,13 +201,14 @@ class ZigguratApi:
         _LOGGER.debug("Sending stream request (id=%d): %r", request_id, request)
 
         assert self._transport is not None
-        await self._transport.send_frame(p.encode_request(request, request_id))
         try:
+            await self._transport.send_frame(p.encode_request(request, request_id))
             while (item := await pending.events.get()) is not None:
                 yield item
             await pending.response  # surface an error
         finally:
             self._pending.pop(request_id, None)
+            _mark_retrieved(pending.response)
 
     # -- inbound frame handling ----------------------------------------------------
 
