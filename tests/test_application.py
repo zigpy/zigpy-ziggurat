@@ -990,13 +990,21 @@ async def test_send_packet_sleepy_destination(
             t.NWK(0x2222),
             None,
         ),
-        # With source routing enabled the whole path is supplied instead
+        # With source routing enabled the whole path is supplied instead, in the
+        # stack's order: the relay next to us (the next hop above) listed last
         (
             [t.NWK(0x1111), t.NWK(0x2222)],
             True,
             p.RouteControl.HINT_SOURCE_ROUTE,
             None,
-            [t.NWK(0x2222), t.NWK(0x1111)],
+            [t.NWK(0x1111), t.NWK(0x2222)],
+        ),
+        (
+            [t.NWK(0x1111), t.NWK(0x2222), t.NWK(0x3333)],
+            True,
+            p.RouteControl.HINT_SOURCE_ROUTE,
+            None,
+            [t.NWK(0x1111), t.NWK(0x2222), t.NWK(0x3333)],
         ),
         # A device with no known relays gives source routing nothing to work with
         (None, True, p.RouteControl.STACK_DECIDES, None, None),

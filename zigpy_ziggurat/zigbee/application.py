@@ -1010,7 +1010,11 @@ class ControllerApplication(zigpy.application.ControllerApplication):
 
                     if self.config[zigpy.config.CONF_SOURCE_ROUTING] and maybe_relays:
                         route_control = p.RouteControl.HINT_SOURCE_ROUTE
-                        relays = maybe_relays
+                        # The stack takes the relays in the order a route record
+                        # lists them and a source route subframe carries them, the
+                        # relay next to us last (spec 3.3.1.8.3, 3.4.5.3.2), and sends
+                        # to that last relay. zigpy's route starts from our end.
+                        relays = maybe_relays[::-1]
                     elif maybe_next_hop is not None:
                         route_control = p.RouteControl.HINT_NEXT_HOP
                         next_hop = maybe_next_hop
