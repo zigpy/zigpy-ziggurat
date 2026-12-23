@@ -975,6 +975,69 @@ async def test_send_packet_sleepy_destination(
 
 
 @pytest.mark.parametrize(
+    ("dst", "request_type"),
+    [
+        (
+            t.AddrModeAddress(addr_mode=t.AddrMode.NWK, address=DEVICE_NWK),
+            p.SendUnicast,
+        ),
+        (
+            t.AddrModeAddress(addr_mode=t.AddrMode.Group, address=t.Group(0x0002)),
+            p.SendGroupcast,
+        ),
+        (
+            t.AddrModeAddress(
+                addr_mode=t.AddrMode.Broadcast,
+                address=t.BroadcastAddress.RX_ON_WHEN_IDLE,
+            ),
+            p.SendBroadcast,
+        ),
+    ],
+)
+async def test_send_packet_context_priority(
+    app: ControllerApplication,
+    server: SyntheticZiggurat,
+    dst: t.AddrModeAddress,
+    request_type: type[p.SendUnicast | p.SendGroupcast | p.SendBroadcast],
+) -> None:
+    """A packet without a priority of its own takes the one of its context."""
+    async with app.request_priority(t.PacketPriority.LOW):
+        await app.send_packet(aps_packet(dst))
+        await app.send_packet(
+            aps_packet(dst).replace(priority=t.PacketPriority.CRITICAL)
+        )
+
+    await app.send_packet(aps_packet(dst))
+
+    assert [int(send.priority) for send in server.sent(request_type)] == [
+        t.PacketPriority.LOW,
+        t.PacketPriority.CRITICAL,
+        t.PacketPriority.NORMAL,
+    ]
+
+
+async def test_device_request_context_priority(
+    app: ControllerApplication, server: SyntheticZiggurat
+) -> None:
+    """zigpy's device requests leave the packet's priority to the context."""
+    device = app.add_device(DEVICE_IEEE, DEVICE_NWK)
+
+    async with app.request_priority(t.PacketPriority.CRITICAL):
+        await device.request(
+            profile=t.uint16_t(0x0104),
+            cluster=t.uint16_t(0x0020),
+            src_ep=t.uint8_t(1),
+            dst_ep=t.uint8_t(1),
+            sequence=t.uint8_t(1),
+            data=b"\x01\x02\x03",
+            expect_reply=False,
+        )
+
+    send = server.sent(p.SendUnicast)[-1]
+    assert int(send.priority) == t.PacketPriority.CRITICAL
+
+
+@pytest.mark.parametrize(
     ("relays", "source_routing", "route", "next_hop", "expected_relays"),
     [
         # Nothing is known about the route: the stack decides

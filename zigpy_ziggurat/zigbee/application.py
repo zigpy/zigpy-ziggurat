@@ -953,7 +953,11 @@ class ControllerApplication(zigpy.application.ControllerApplication):
         # Resolves once the send is confirmed: passive-ack quorum for a broadcast or
         # groupcast, next-hop acceptance for a no-ack unicast, or the end-to-end APS
         # ack. A rejected or failed send raises `DeliveryError`.
-        priority = packet.priority if packet.priority is not None else 0
+        priority = packet.priority
+        if priority is None:
+            # zigpy sets it for a whole context instead (`request_priority`)
+            priority = self._packet_priority_var.get()
+
         radius = packet.radius or 30
         asdu = packet.data.serialize()
 
