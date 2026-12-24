@@ -686,3 +686,15 @@ async def test_last_reset_logged(
         )
     assert "brownout" in caplog.text
     assert api.notifications == []
+
+
+async def test_request_ids_wrap(
+    api: RecordingApi, transport: SyntheticBinaryTransport
+) -> None:
+    """Request ids are 14 bits on the wire, and 0 is never used for a request."""
+    api._request_id = 0x3FFE
+
+    for _ in range(3):
+        await api.request(p.Shutdown())
+
+    assert transport.request_ids == [0x3FFE, 0x3FFF, 1]

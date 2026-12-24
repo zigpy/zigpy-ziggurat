@@ -545,6 +545,29 @@ async def test_write_network_info_default_tx_power(
     assert server.configured.tx_power == 8
 
 
+async def test_write_network_info_restores_all_link_keys(
+    connected_app: ControllerApplication, server: SyntheticZiggurat
+) -> None:
+    app = connected_app
+    await app.load_network_info()
+
+    partners = [t.EUI64([n] * 8) for n in range(1, 16)]
+
+    await app.write_network_info(
+        network_info=app.state.network_info.replace(
+            key_table=[
+                zigpy.state.Key(key=LINK_KEY, partner_ieee=ieee) for ieee in partners
+            ]
+        ),
+        node_info=app.state.node_info,
+    )
+
+    # 15 keys in batches of 12
+    loads = server.sent(p.LoadKeyTable)
+    assert [len(load.entries) for load in loads] == [12, 3]
+    assert [entry.partner_ieee for load in loads for entry in load.entries] == partners
+
+
 async def test_write_network_info_restores_children(
     connected_app: ControllerApplication, server: SyntheticZiggurat
 ) -> None:
