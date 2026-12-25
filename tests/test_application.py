@@ -551,12 +551,13 @@ async def test_write_network_info_restores_all_link_keys(
     app = connected_app
     await app.load_network_info()
 
-    partners = [t.EUI64([n] * 8) for n in range(1, 16)]
+    keys = {t.EUI64([n] * 8): t.KeyData([n] * 16) for n in range(1, 16)}
 
     await app.write_network_info(
         network_info=app.state.network_info.replace(
             key_table=[
-                zigpy.state.Key(key=LINK_KEY, partner_ieee=ieee) for ieee in partners
+                zigpy.state.Key(key=key, partner_ieee=ieee)
+                for ieee, key in keys.items()
             ]
         ),
         node_info=app.state.node_info,
@@ -565,7 +566,9 @@ async def test_write_network_info_restores_all_link_keys(
     # 15 keys in batches of 12
     loads = server.sent(p.LoadKeyTable)
     assert [len(load.entries) for load in loads] == [12, 3]
-    assert [entry.partner_ieee for load in loads for entry in load.entries] == partners
+    assert {
+        entry.partner_ieee: entry.key for load in loads for entry in load.entries
+    } == keys
 
 
 async def test_write_network_info_restores_children(
